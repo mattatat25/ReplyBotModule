@@ -26,6 +26,7 @@
 #include "main.h"
 
 #include <Arduino.h>
+#include <cstdio>
 #include <cstring>
 
 namespace
@@ -41,6 +42,22 @@ static constexpr uint32_t REPLYBOT_CHANNEL_COOLDOWN_MS = 60 * 1000;
 
 ReplyBotCooldownEntry cooldowns[REPLYBOT_COOLDOWN_SLOTS];
 uint8_t cooldownIndex = 0;
+
+bool copyDisplayName(char *out, size_t capacity, const char *name, size_t nameCapacity)
+{
+    size_t length = 0;
+    bool hasVisibleCharacter = false;
+    while (length + 1 < capacity && length < nameCapacity && name[length]) {
+        const unsigned char ch = static_cast<unsigned char>(name[length]);
+        out[length] = ch < 0x20 || ch == 0x7f ? ' ' : name[length];
+        hasVisibleCharacter |= out[length] != ' ';
+        ++length;
+    }
+    while (length && out[length - 1] == ' ')
+        --length;
+    out[length] = '\0';
+    return hasVisibleCharacter;
+}
 
 bool isRateLimited(uint32_t from, uint32_t cooldownMs)
 {
@@ -77,11 +94,14 @@ void ReplyBotModule::setup()
 
 bool ReplyBotModule::wantPacket(const meshtastic_MeshPacket *p)
 {
-    return p && p->decoded.portnum == ourPortNum;
+    return p && p->which_payload_variant == meshtastic_MeshPacket_decoded_tag && p->decoded.portnum == ourPortNum;
 }
 
 ProcessMessage ReplyBotModule::handleReceived(const meshtastic_MeshPacket &mp)
 {
+    if (!nodeDB || !wantPacket(&mp) || mp.from == 0 || mp.from == nodeDB->getNodeNum())
+        return ProcessMessage::CONTINUE;
+
     const uint32_t ourNode = nodeDB->getNodeNum();
     const bool isDM = (mp.to == ourNode);
     const bool isPrimaryBroadcast = (mp.channel == channels.getPrimaryIndex()) && isBroadcast(mp.to);
@@ -92,10 +112,10 @@ ProcessMessage ReplyBotModule::handleReceived(const meshtastic_MeshPacket &mp)
     if (mp.decoded.payload.size == 0)
         return ProcessMessage::CONTINUE;
 
-    char command[260] = {};
+    char command[sizeof(mp.decoded.payload.bytes) + 1] = {};
     size_t commandLength = mp.decoded.payload.size;
-    if (commandLength > sizeof(command) - 1)
-        commandLength = sizeof(command) - 1;
+    if (commandLength > sizeof(mp.decoded.payload.bytes))
+        commandLength = sizeof(mp.decoded.payload.bytes);
     memcpy(command, mp.decoded.payload.bytes, commandLength);
 
     if (!isCommand(command))
@@ -111,8 +131,21 @@ ProcessMessage ReplyBotModule::handleReceived(const meshtastic_MeshPacket &mp)
         rssi -= 200;
     const float snr = mp.rx_snr;
 
-    char reply[112];
-    snprintf(reply, sizeof(reply), "🎙️ Mic Check: %d Hops | RSSI %d | SNR %.1f", hopsAway, rssi, snr);
+    char senderName[sizeof(meshtastic_NodeInfoLite::long_name)] = {};
+    const meshtastic_NodeInfoLite *sender = nodeDB->getMeshNode(mp.from);
+    if (nodeInfoLiteHasUser(sender)) {
+        if (!copyDisplayName(senderName, sizeof(senderName), sender->long_name, sizeof(sender->long_name) - 1))
+            copyDisplayName(senderName, sizeof(senderName), sender->short_name, sizeof(sender->short_name) - 1);
+    }
+
+    char senderLabel[sizeof(senderName) + 16];
+    if (senderName[0])
+        snprintf(senderLabel, sizeof(senderLabel), "%s (!%08x)", senderName, mp.from);
+    else
+        snprintf(senderLabel, sizeof(senderLabel), "!%08x", mp.from);
+
+    char reply[160];
+    snprintf(reply, sizeof(reply), "🎙️ Mic Check for %s: %d Hops | RSSI %d | SNR %.1f", senderLabel, hopsAway, rssi, snr);
 
     const bool hasSenderKey = senderHasPublicKey(mp.from);
     const replybot::ReplyRoute route = replybot::chooseReplyRoute(isDM, hasSenderKey);
@@ -120,13 +153,9 @@ ProcessMessage ReplyBotModule::handleReceived(const meshtastic_MeshPacket &mp)
     if (route == replybot::ReplyRoute::DIRECT) {
         sendDirectReply(mp, reply);
     } else {
-        // Public fallback is only used for a command that was already public.
-        // Tag the requester because every node on the primary channel will see it.
-        char channelReply[144];
-        snprintf(channelReply, sizeof(channelReply),
-                 "🎙️ For !%08x: %d Hops | RSSI %d | SNR %.1f", mp.from, hopsAway, rssi, snr);
+        // Only an already-public command may receive a public reply.
         LOG_DEBUG("ReplyBot: no public key for 0x%08x; replying on primary channel", mp.from);
-        sendChannelReply(mp, channelReply);
+        sendChannelReply(mp, reply);
     }
 
     return ProcessMessage::CONTINUE;

@@ -28,7 +28,7 @@ Commands are case-insensitive. Leading whitespace and extra text after the comma
 Example:
 
 ```text
-🎙️ Mic Check: 1 Hops | RSSI -75 | SNR 9.4
+🎙️ Mic Check for KF0WSS (!1234abcd): 1 Hops | RSSI -75 | SNR 9.4
 ```
 
 ## Reply behavior
@@ -45,8 +45,12 @@ Current Meshtastic DMs use PKI and may reject a unicast when the destination pub
 Unknown-key fallback example:
 
 ```text
-🎙️ For !1234abcd: 2 Hops | RSSI -91 | SNR 7.5
+🎙️ Mic Check for !1234abcd: 2 Hops | RSSI -91 | SNR 7.5
 ```
+
+Every reply identifies the requesting node. ReplyBot prefers its cached long
+name, then its short name, and always includes `!nodeID`. When no name is known,
+the node ID is used alone. These are NodeInfo labels, not verified human identities.
 
 A command received by DM is never moved to a public channel. Licensed/ham mode keeps the firmware's normal non-PKI unicast behavior.
 
@@ -71,18 +75,26 @@ ReplyBot is excluded from normal builds by default. In a Meshtastic source tree 
 
 Then build and flash the firmware normally for your board.
 
+The automated build targets `rak3401-1watt` on pinned Meshtastic
+`2.8.2.d5f1619`. Download its UF2/DFU artifact from GitHub Actions. See
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for board compatibility, checksums,
+configuration backup and the radio test steps before a tower update.
+
 ## Tests
 
 The command parser and reply-routing decision are kept in `ReplyBotLogic.h` so they can be tested without building the full firmware tree.
 
-Run the host test with:
+Run all host tests with:
 
 ```bash
-g++ -std=c++11 -Wall -Wextra -Werror tests/replybot_logic_test.cpp -o /tmp/replybot_logic_test
-/tmp/replybot_logic_test
+bash tests/run-tests.sh
 ```
 
-The test covers command parsing, case handling, invalid commands, and the direct-vs-channel fallback decision. GitHub Actions runs the same test on pushes and pull requests.
+The tests cover parsing, sender names/IDs, private and public replies, secondary
+channel filtering, malformed payload bounds, cooldown boundaries and clock wrap.
+The real packet handler is compiled with mock services, both with PKI enabled
+and excluded, under AddressSanitizer and UndefinedBehaviorSanitizer. CI also
+builds the full RAK3401 1W firmware and checks that ReplyBot is present in the ELF.
 
 Real-device testing is still recommended before sending changes upstream to `meshtastic/firmware`.
 

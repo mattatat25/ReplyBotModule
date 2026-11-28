@@ -21,6 +21,11 @@ A DM is never converted to a public response. If a private request cannot be ans
 
 For Primary-channel commands, the request is already public, so falling back to the Primary channel does not expose a private conversation.
 
+Every reply names the requesting node using its cached long name (or short name)
+and `!nodeID`. A sender absent from the named-node database still gets its ID in
+the reply, even if its public key is available from another key store. Names are
+NodeInfo labels and are not human identity verification.
+
 ## Key lookup
 
 In normal unlicensed operation ReplyBot uses `NodeDB::copyPublicKey()` before choosing a private reply. This checks the same key storage used by current firmware instead of only looking at the currently hot node record.
