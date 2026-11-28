@@ -1,0 +1,82 @@
+name: ReplyBot tests and firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: replybot-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Test logic and packet handling with sanitizers
+        run: bash tests/run-tests.sh
+
+  firmware-build:
+    name: RAK3401 1W firmware
+    needs: host-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out ReplyBot
+        uses: actions/checkout@v4
+        with:
+          path: replybot
+
+      - name: Check out pinned Meshtastic 2.8.2
+        uses: actions/checkout@v4
+        with:
+          repository: meshtastic/firmware
+          ref: d5f16191ca28b01b5024f590f04a67f25d66f1b1
+          submodules: recursive
+          path: firmware
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install firmware build tools
+        run: python -m pip install -r firmware/.github/actions/setup-base/requirements.txt
+
+      - name: Install and enable ReplyBot
+        run: python replybot/scripts/prepare_firmware.py firmware
+
+      - name: Build RAK3401 1W firmware
+        working-directory: firmware
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p release
+          ./bin/build-nrf52.sh rak3401-1watt 2>&1 | tee build.log
+
+      - name: Package firmware with source versions and checksums
+        run: python replybot/scripts/package_firmware.py firmware replybot-build
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: replybot-rak3401-1watt-2.8.2-${{ github.sha }}
+          path: replybot-build/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replybot-build-log-${{ github.sha }}
+          path: firmware/build.log
+          if-no-files-found: ignore
+          retention-days: 30
